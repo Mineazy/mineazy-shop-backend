@@ -374,6 +374,12 @@ app.use(notFound);
 app.use(errorHandler);
 
 // Start server
+// Put back ids that old view-count code overwrote with populated objects.
+// A no-op once the data is clean; see utils/repairReferences.js.
+require('./utils/repairReferences')
+  .repairEmbeddedReferences()
+  .catch((error) => console.error('Reference repair failed:', error.message));
+
 const PORT = process.env.PORT || 5000;
 const server = app.listen(PORT, () => {
   console.log('=====================================');

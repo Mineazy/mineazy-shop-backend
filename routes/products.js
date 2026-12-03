@@ -356,17 +356,17 @@ router.get('/:id', async (req, res) => {
     if (!product) {
       product = await Product.findOne({ slug: req.params.id });
     }
-    if (product) {
-      await MongoShim.populate(product, 'category', Category, 'name slug');
-    }
-
     if (!product) {
       return res.status(404).json({ message: 'Product not found' });
     }
 
-    // Increment view count
-    product.viewCount += 1;
-    await Product.update({ _id: product._id }, product);
+    // Count the view with $inc *before* populating: writing the populated
+    // document back would store the whole category object in place of its
+    // id, and the product would drop out of category listings.
+    await Product.update({ _id: product._id }, { $inc: { viewCount: 1 } });
+    product.viewCount = (product.viewCount || 0) + 1;
+
+    await MongoShim.populate(product, 'category', Category, 'name slug');
 
     res.json(sanitizeProductRecord(product));
   } catch (error) {

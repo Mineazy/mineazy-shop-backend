@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
-const rateLimit = require('express-rate-limit');
+const { createLimiter } = require('./utils/rateLimit');
 const path = require('path');
 const fs = require('fs');
 
@@ -135,26 +135,23 @@ app.use((req, res, next) => {
   next();
 });
 
-// Rate limiting
-const limiter = rateLimit({
+// Rate limiting (per client: see utils/rateLimit.js for why not req.ip)
+const limiter = createLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: NODE_ENV === 'production' ? 100 : 1000,
+  // A page view makes ~8 API calls, so 300 allows ~35 page views per window
+  max: NODE_ENV === 'production' ? 300 : 1000,
   message: {
     error: 'Too many requests from this IP, please try again later.'
   },
-  standardHeaders: true,
-  legacyHeaders: false,
 });
 app.use('/api', limiter);
 
-const authLimiter = rateLimit({
+const authLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   max: NODE_ENV === 'production' ? 20 : 50,
   message: {
     error: 'Too many authentication attempts, please try again later.'
   },
-  standardHeaders: true,
-  legacyHeaders: false,
 });
 app.use('/api/auth', authLimiter);
 

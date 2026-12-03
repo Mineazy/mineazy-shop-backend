@@ -1,5 +1,5 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { createLimiter } = require('../utils/rateLimit');
 const BlogPost = require('../models/BlogPost');
 const BlogComment = require('../models/BlogComment');
 const BlogReaction = require('../models/BlogReaction');
@@ -22,7 +22,7 @@ const MAX_NAME_LENGTH = 80;
 
 const isTest = process.env.NODE_ENV === 'test';
 
-const commentLimiter = rateLimit({
+const commentLimiter = createLimiter({
   windowMs: 10 * 60 * 1000,
   limit: 5,
   skip: () => isTest,
@@ -31,7 +31,7 @@ const commentLimiter = rateLimit({
   message: { message: 'You are commenting too quickly. Please wait a few minutes and try again.' }
 });
 
-const reactionLimiter = rateLimit({
+const reactionLimiter = createLimiter({
   windowMs: 60 * 1000,
   limit: 30,
   skip: () => isTest,

@@ -140,17 +140,17 @@ const getSinglePost = async (req, res) => {
       status: 'published'
     });
 
-    if (post) {
-      await MongoShim.populate(post, 'author', User, 'firstName lastName');
-      await MongoShim.populate(post, 'category', BlogCategory, 'name slug');
-    }
-
     if (!post) {
       return res.status(404).json({ message: 'Post not found' });
     }
 
-    post.viewCount += 1;
-    await BlogPost.update({ _id: post._id }, post);
+    // Count the view before populating, so the author and category objects
+    // are never written back over their ids.
+    await BlogPost.update({ _id: post._id }, { $inc: { viewCount: 1 } });
+    post.viewCount = (post.viewCount || 0) + 1;
+
+    await MongoShim.populate(post, 'author', User, 'firstName lastName');
+    await MongoShim.populate(post, 'category', BlogCategory, 'name slug');
 
     res.json(post);
   } catch (error) {

@@ -117,19 +117,19 @@ router.get('/', auth, authorize('content_manager', 'super_admin'), async (req, r
 router.get('/:id', auth, authorize('content_manager', 'super_admin'), async (req, res) => {
   try {
     const message = await ContactMessage.findById(req.params.id);
-    if (message) {
-      await MongoShim.populate(message, 'respondedBy', User, 'firstName lastName');
-    }
 
     if (!message) {
       return res.status(404).json({ message: 'Contact message not found' });
     }
 
-    // Mark as read if it's new
+    // Mark as read if it's new. Saved before populating, so the responder's
+    // user record is never written into the message.
     if (message.status === 'new') {
       message.status = 'read';
       await ContactMessage.update({ _id: message._id }, message);
     }
+
+    await MongoShim.populate(message, 'respondedBy', User, 'firstName lastName');
 
     res.json(message);
   } catch (error) {

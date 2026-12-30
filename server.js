@@ -66,6 +66,7 @@ const mediaRoutes = require('./routes/media');
 const seoRoutes = require('./routes/seo');
 const catalogRoutes = require('./routes/catalog');
 const whatsappRoutes = require('./routes/whatsapp');
+const assistantRoutes = require('./routes/assistant');
 
 // Import middleware
 const errorHandler = require('./middleware/errorHandler');
@@ -140,6 +141,8 @@ const limiter = createLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
   // A page view makes ~8 API calls, so 300 allows ~35 page views per window
   max: NODE_ENV === 'production' ? 300 : 1000,
+  // Twilio sends every WhatsApp message from a few IPs; the webhook checks Twilio's signature instead.
+  skip: (req) => req.path === '/whatsapp/webhook',
   message: {
     error: 'Too many requests from this IP, please try again later.'
   },
@@ -190,6 +193,7 @@ app.use('/api/seo', seoRoutes);
 
 // WhatsApp chatbot
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/assistant', assistantRoutes);
 
 // Search engine crawling endpoints (at root level)
 app.get('/robots.txt', (req, res) => {

@@ -66,6 +66,7 @@ const mediaRoutes = require('./routes/media');
 const seoRoutes = require('./routes/seo');
 const catalogRoutes = require('./routes/catalog');
 const whatsappRoutes = require('./routes/whatsapp');
+const assistantRoutes = require('./routes/assistant');
 
 // Import middleware
 const errorHandler = require('./middleware/errorHandler');
@@ -140,6 +141,8 @@ const limiter = createLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
   // A page view makes ~8 API calls, so 300 allows ~35 page views per window
   max: NODE_ENV === 'production' ? 300 : 1000,
+  // WhatsApp providers send every message from a few IPs; the webhooks check signatures instead.
+  skip: (req) => req.path === '/whatsapp/webhook' || req.path === '/whatsapp/meta/webhook',
   message: {
     error: 'Too many requests from this IP, please try again later.'
   },
@@ -156,7 +159,13 @@ const authLimiter = createLimiter({
 app.use('/api/auth', authLimiter);
 
 // Body parsing
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  // Meta signs the raw webhook body; keep it for the signature check.
+  verify: (req, res, buf) => {
+    if (req.originalUrl.startsWith('/api/whatsapp/meta/')) req.rawBody = buf;
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Static files served to the separate storefront/admin origins must opt into cross-origin embedding.
@@ -190,6 +199,7 @@ app.use('/api/seo', seoRoutes);
 
 // WhatsApp chatbot
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/assistant', assistantRoutes);
 
 // Search engine crawling endpoints (at root level)
 app.get('/robots.txt', (req, res) => {

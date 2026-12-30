@@ -5,7 +5,7 @@ const ChatConversation = require('../models/ChatConversation');
 const ChatMessage = require('../models/ChatMessage');
 const AssistantKnowledge = require('../models/AssistantKnowledge');
 const assistant = require('../utils/assistant');
-const { sendWhatsApp } = require('./whatsapp');
+const { sendWhatsApp, activeProvider } = require('../utils/whatsapp');
 const { auth, authorize } = require('../middleware/auth');
 
 const router = express.Router();
@@ -27,7 +27,8 @@ router.get('/status', async (req, res) => {
       aiEnabled: assistant.enabled,
       model: assistant.model,
       effort: assistant.effort,
-      whatsappConfigured: !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_WHATSAPP_NUMBER),
+      whatsappConfigured: !!activeProvider(),
+      whatsappProvider: activeProvider(),
       counts: { conversations, attention, human, suggested, active }
     });
   } catch (error) {
@@ -109,9 +110,11 @@ router.post('/conversations/:id/reply', async (req, res) => {
         await sendWhatsApp(conversation.contactId, text);
         delivered = true;
       } catch (err) {
-        // Twilio refuses free-form messages more than 24 hours after the
+        // WhatsApp refuses free-form messages more than 24 hours after the
         // customer's last message; a template is needed then.
-        deliveryError = err.message;
+        deliveryError = err.outsideWindow
+          ? 'it is more than 24 hours since the customer last wrote, so WhatsApp only allows an approved template message. Contact them another way.'
+          : err.message;
       }
     }
     if (conversation.channel === 'whatsapp' && !delivered) {

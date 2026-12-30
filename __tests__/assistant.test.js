@@ -81,6 +81,10 @@ beforeEach(async () => {
   process.env.ANTHROPIC_API_KEY = 'test-key';
   delete process.env.ASSISTANT_ENABLED;
   process.env.TWILIO_AUTH_TOKEN = 'test-token';
+  process.env.TWILIO_ACCOUNT_SID = 'ACtest';
+  process.env.TWILIO_WHATSAPP_NUMBER = '+14155550100';
+  delete process.env.WHATSAPP_ACCESS_TOKEN;
+  delete process.env.WHATSAPP_PHONE_NUMBER_ID;
   twilioService.validateRequest.mockImplementation(() => true);
   await Promise.all([Product, Category, Order, Quote, ChatConversation, ChatMessage, AssistantKnowledge].map(m => m.remove({})));
   tools.clearCatalogCache();

@@ -1,41 +1,86 @@
 const express = require('express');
 const router = express.Router();
 const twilioService = require('../utils/twilioService');
+const metaCloud = require('../utils/whatsapp/metaCloud');
+const { activeProvider, sendWhatsApp, splitMessage } = require('../utils/whatsapp');
 const assistant = require('../utils/assistant');
 const { auth, authorize } = require('../middleware/auth');
 const { createLimiter } = require('../utils/rateLimit');
 
-// Twilio retries a webhook it thinks failed; remember recent message ids so a
-// retry doesn't produce a second reply.
+// Providers retry a webhook they think failed; remember recent message ids so
+// a retry doesn't produce a second reply.
 const processedMessages = new Set();
-const rememberMessage = (sid) => {
-  processedMessages.add(sid);
+const alreadySeen = (id) => {
+  if (processedMessages.has(id)) return true;
+  processedMessages.add(id);
   if (processedMessages.size > 1000) {
     const it = processedMessages.values();
     for (let i = 0; i < 500; i++) processedMessages.delete(it.next().value);
   }
+  return false;
 };
 
-// WhatsApp messages sent through Twilio are limited to 1600 characters.
-function splitMessage(text, max = 1500) {
-  const parts = [];
-  let rest = String(text || '').trim();
-  while (rest.length > max) {
-    let cut = rest.lastIndexOf('\n', max);
-    if (cut < max * 0.5) cut = rest.lastIndexOf(' ', max);
-    if (cut < max * 0.5) cut = max;
-    parts.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
+const MEDIA_REPLY = 'Thanks! I can only read text messages for now. Please type your question, or describe the part you need (name, size or part number).';
+
+// One incoming WhatsApp message, from either provider. Runs after the
+// webhook has been acknowledged.
+async function handleIncoming({ phone, text, name, isMedia }) {
+  try {
+    if (!text) {
+      if (isMedia) await sendWhatsApp(phone, MEDIA_REPLY);
+      return;
+    }
+    const { reply } = await assistant.handleMessage({
+      channel: 'whatsapp',
+      contactId: phone,
+      text: text.slice(0, 4000),
+      customerName: name ? String(name).slice(0, 80) : ''
+    });
+    if (reply) await sendWhatsApp(phone, reply);
+  } catch (error) {
+    console.error('WhatsApp message handling error:', error && error.message);
   }
-  if (rest) parts.push(rest);
-  return parts;
 }
 
-async function sendWhatsApp(to, text) {
-  for (const part of splitMessage(text)) {
-    await twilioService.sendTextMessage(to, part);
+// ---------------------------------------------------------------------------
+// Meta WhatsApp Cloud API: /api/whatsapp/meta/webhook
+// ---------------------------------------------------------------------------
+
+// Meta's one-time check when the webhook URL is saved in the app dashboard.
+router.get('/meta/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+  if (mode === 'subscribe' && process.env.WHATSAPP_VERIFY_TOKEN && token === process.env.WHATSAPP_VERIFY_TOKEN) {
+    return res.status(200).type('text/plain').send(String(challenge || ''));
   }
-}
+  console.warn('WhatsApp (Meta) webhook verification failed');
+  res.sendStatus(403);
+});
+
+// Incoming messages. server.js keeps the raw body (req.rawBody) so the
+// X-Hub-Signature-256 HMAC can be checked.
+router.post('/meta/webhook', (req, res) => {
+  if (!process.env.WHATSAPP_APP_SECRET) {
+    console.warn('WhatsApp (Meta) webhook rejected: WHATSAPP_APP_SECRET is not set');
+    return res.sendStatus(503);
+  }
+  if (!metaCloud.validSignature(req.rawBody, req.get('x-hub-signature-256'))) {
+    console.warn('WhatsApp (Meta) webhook rejected: invalid signature');
+    return res.sendStatus(403);
+  }
+  res.sendStatus(200);
+
+  for (const m of metaCloud.extractMessages(req.body)) {
+    if (!m.id || !m.from || alreadySeen(m.id)) continue;
+    metaCloud.markRead(m.id);
+    handleIncoming({ phone: `+${m.from}`, text: m.text, name: m.name, isMedia: m.isMedia });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Twilio: /api/whatsapp/webhook
+// ---------------------------------------------------------------------------
 
 // The URL Twilio signed: TWILIO_WEBHOOK_URL when set (recommended behind a
 // proxy), otherwise rebuilt from the forwarded host and protocol.
@@ -60,41 +105,23 @@ function verifyTwilio(req, res, next) {
   next();
 }
 
-/**
- * POST /api/whatsapp/webhook
- * Incoming WhatsApp messages from Twilio. Acknowledges at once (Twilio waits
- * at most 15 seconds) and sends the reply through the Twilio API.
- */
+// Acknowledges at once (Twilio waits at most 15 seconds) and replies through
+// the API.
 router.post('/webhook', express.urlencoded({ extended: false }), verifyTwilio, (req, res) => {
   const { MessageSid, From, Body, NumMedia, ProfileName } = req.body || {};
   res.type('text/xml').send('<Response></Response>');
-
-  if (!From || !MessageSid || processedMessages.has(MessageSid)) return;
-  rememberMessage(MessageSid);
-
-  const phoneNumber = String(From).replace('whatsapp:', '');
-  const text = String(Body || '').trim().slice(0, 4000);
-
-  (async () => {
-    try {
-      if (!text) {
-        if (NumMedia && parseInt(NumMedia, 10) > 0) {
-          await sendWhatsApp(phoneNumber, 'Thanks! I can only read text messages for now. Please type your question, or describe the part you need (name, size or part number).');
-        }
-        return;
-      }
-      const { reply } = await assistant.handleMessage({
-        channel: 'whatsapp',
-        contactId: phoneNumber,
-        text,
-        customerName: ProfileName ? String(ProfileName).slice(0, 80) : ''
-      });
-      if (reply) await sendWhatsApp(phoneNumber, reply);
-    } catch (error) {
-      console.error('WhatsApp message handling error:', error && error.message);
-    }
-  })();
+  if (!From || !MessageSid || alreadySeen(MessageSid)) return;
+  handleIncoming({
+    phone: String(From).replace('whatsapp:', ''),
+    text: String(Body || '').trim(),
+    name: ProfileName,
+    isMedia: !!(NumMedia && parseInt(NumMedia, 10) > 0)
+  });
 });
+
+// ---------------------------------------------------------------------------
+// Staff and website endpoints
+// ---------------------------------------------------------------------------
 
 /**
  * POST /api/whatsapp/send  (staff only)
@@ -106,10 +133,10 @@ router.post('/send', auth, authorize('sales_rep', 'order_manager', 'super_admin'
     if (!to || !message) {
       return res.status(400).json({ error: 'to and message are required' });
     }
-    const result = await twilioService.sendTextMessage(to, message);
-    res.json({ success: true, messageSid: result.sid, status: result.status });
+    const result = await sendWhatsApp(to, message);
+    res.json({ success: true, provider: activeProvider(), messageSid: result && result.sid, status: result && result.status });
   } catch (error) {
-    console.error('Send WhatsApp message error:', error);
+    console.error('Send WhatsApp message error:', error.message);
     res.status(500).json({ error: error.message });
   }
 });
@@ -156,15 +183,15 @@ router.post('/chat', chatLimiter, async (req, res) => {
  * GET /api/whatsapp/status  (staff only)
  */
 router.get('/status', auth, authorize('sales_rep', 'order_manager', 'super_admin'), (req, res) => {
+  const provider = activeProvider();
   res.json({
-    configured: !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_WHATSAPP_NUMBER),
-    whatsappNumber: process.env.TWILIO_WHATSAPP_NUMBER || 'Not configured',
-    webhookUrl: process.env.TWILIO_WEBHOOK_URL || 'Not configured',
+    configured: !!provider,
+    provider,
+    webhookUrl: provider === 'meta' ? '/api/whatsapp/meta/webhook' : '/api/whatsapp/webhook',
     aiEnabled: assistant.enabled,
     model: assistant.enabled ? assistant.model : null
   });
 });
 
 router.splitMessage = splitMessage;
-router.sendWhatsApp = sendWhatsApp;
 module.exports = router;

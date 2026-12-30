@@ -141,8 +141,8 @@ const limiter = createLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
   // A page view makes ~8 API calls, so 300 allows ~35 page views per window
   max: NODE_ENV === 'production' ? 300 : 1000,
-  // Twilio sends every WhatsApp message from a few IPs; the webhook checks Twilio's signature instead.
-  skip: (req) => req.path === '/whatsapp/webhook',
+  // WhatsApp providers send every message from a few IPs; the webhooks check signatures instead.
+  skip: (req) => req.path === '/whatsapp/webhook' || req.path === '/whatsapp/meta/webhook',
   message: {
     error: 'Too many requests from this IP, please try again later.'
   },
@@ -159,7 +159,13 @@ const authLimiter = createLimiter({
 app.use('/api/auth', authLimiter);
 
 // Body parsing
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  // Meta signs the raw webhook body; keep it for the signature check.
+  verify: (req, res, buf) => {
+    if (req.originalUrl.startsWith('/api/whatsapp/meta/')) req.rawBody = buf;
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Static files served to the separate storefront/admin origins must opt into cross-origin embedding.
